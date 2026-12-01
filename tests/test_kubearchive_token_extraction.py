@@ -6,6 +6,8 @@ tokens stored as 'bearer sha256~...' (lowercase, as some k8s clients do)
 are handled the same as 'Bearer sha256~...' (capitalized).
 
 Covers issue #158: case-insensitive Bearer prefix stripping.
+Covers issue #171: the same stripping must apply to the 'BearerToken' key,
+which kubernetes-client 36.x populates with the full 'Bearer <token>' value.
 """
 
 import sys
@@ -86,6 +88,26 @@ class TestBearerTokenKeyFallback:
     def test_bearer_token_key_fallback(self):
         c = _make_client({"BearerToken": "some-token"})
         assert c._extract_token_from_client() == "some-token"
+
+    def test_bearer_token_key_with_capitalized_prefix(self):
+        """issue #171: api_key='Bearer sha256~token' -> 'sha256~token'."""
+        c = _make_client({"BearerToken": "Bearer sha256~token"})
+        assert c._extract_token_from_client() == "sha256~token"
+
+    def test_bearer_token_key_with_lowercase_prefix(self):
+        c = _make_client({"BearerToken": "bearer sha256~token"})
+        assert c._extract_token_from_client() == "sha256~token"
+
+    def test_bearer_token_key_with_extra_whitespace(self):
+        c = _make_client({"BearerToken": "  Bearer  sha256~token  "})
+        assert c._extract_token_from_client() == "sha256~token"
+
+    def test_bearer_token_key_does_not_produce_doubled_header(self):
+        """Regression guard for the reported failure: the header KubeArchive
+        receives must split into exactly ['Bearer', '<token>']."""
+        c = _make_client({"BearerToken": "Bearer sha256~token"})
+        header = f"Bearer {c._extract_token_from_client()}"
+        assert header.split(" ") == ["Bearer", "sha256~token"]
 
 
 class TestNoneReturns:
