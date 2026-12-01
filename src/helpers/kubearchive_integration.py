@@ -29,6 +29,23 @@ from kubernetes.client.rest import ApiException
 
 logger = logging.getLogger("lumino-mcp.kubearchive")
 
+
+def _strip_bearer_prefix(value: str) -> str:
+    """Return only the token payload of a bearer value.
+
+    The kubernetes Python client stores tokens under different ``api_key``
+    keys depending on the version (``authorization`` vs ``BearerToken``) and
+    may or may not keep the scheme prefix. Callers build the outgoing header
+    as ``f'Bearer {token}'``, so the prefix must be removed exactly once here.
+
+    The match is case-insensitive and surrounding whitespace is dropped.
+    """
+    value = value.strip()
+    if value.lower().startswith('bearer '):
+        return value[7:].strip()
+    return value
+
+
 # Global KubeArchive client instance (cached to avoid re-discovery)
 ka_client = None
 
@@ -790,15 +807,15 @@ class KubeArchiveClient:
             config = self.k8s_core_api.api_client.configuration
             api_key = config.api_key.get('authorization')
             if api_key:
-                if api_key.lower().startswith('bearer '):
-                    logger.info("Using token from existing Kubernetes client")
-                    return api_key[7:]
-                return api_key
+                logger.info("Using token from existing Kubernetes client")
+                return _strip_bearer_prefix(api_key)
 
             bearer = config.api_key.get('BearerToken')
             if bearer:
                 logger.info("Using BearerToken from existing Kubernetes client")
-                return bearer
+                # kubernetes-client 36.x keeps the 'Bearer ' scheme here, so it
+                # has to be stripped before the caller prepends it again (#171).
+                return _strip_bearer_prefix(bearer)
         except Exception as e:
             logger.debug(f"Could not extract token from existing client: {e}")
         return None
