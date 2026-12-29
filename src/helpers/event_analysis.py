@@ -8,12 +8,30 @@
 
 import re
 import statistics
-from datetime import datetime, timedelta
-from enum import Enum
-from typing import Dict, List, Any, Optional
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Any, Dict, List, Optional
 
 from .constants import SMART_EVENTS_CONFIG
+
+
+def _as_utc(timestamp: datetime) -> datetime:
+    """Kubernetes timestamps without an explicit offset are already in UTC."""
+    if timestamp.utcoffset() is None:
+        return timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc)
+
+
+def _event_time(event: dict[str, Any]) -> datetime:
+    """Read a UTC timestamp without changing the caller's event or its seed ID."""
+    timestamp = event.get("timestamp")
+    if timestamp is None:
+        return datetime.now(timezone.utc)
+    if isinstance(timestamp, str):
+        return extract_timestamp_from_string(timestamp)
+    return _as_utc(timestamp)
+
 
 # ============================================================================
 # EVENT CLASSIFICATION ENUMS
@@ -56,9 +74,7 @@ class ProgressiveEventAnalyzer:
 
     def __init__(self, classified_events: List[Dict[str, Any]]):
         self.classified_events = classified_events
-        self.timeline_sorted = sorted(
-            classified_events, key=lambda x: x.get("timestamp", datetime.now())
-        )
+        self.timeline_sorted = sorted(classified_events, key=_event_time)
 
     def get_overview(self, max_items: int = 5) -> Dict[str, Any]:
         """Quick overview of event landscape."""
@@ -88,7 +104,7 @@ class ProgressiveEventAnalyzer:
                     "severity": e.get("severity"),
                     "category": e.get("category"),
                     "preview": e.get("event_string", "")[:80] + "...",
-                    "timestamp": e.get("timestamp", datetime.now()).isoformat(),
+                    "timestamp": _event_time(e).isoformat(),
                 }
                 for e in critical_events
             ],
@@ -97,7 +113,7 @@ class ProgressiveEventAnalyzer:
                     "severity": e.get("severity"),
                     "category": e.get("category"),
                     "preview": e.get("event_string", "")[:60] + "...",
-                    "timestamp": e.get("timestamp", datetime.now()).isoformat(),
+                    "timestamp": _event_time(e).isoformat(),
                 }
                 for e in recent_high_impact
             ],
@@ -172,9 +188,7 @@ class ProgressiveEventAnalyzer:
             # Group events by time windows (5-minute windows)
             time_windows = {}
             for event in self.classified_events:
-                timestamp = event.get("timestamp", datetime.now())
-                if isinstance(timestamp, str):
-                    timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                timestamp = _event_time(event)
 
                 # Round to 5-minute window
                 window_key = timestamp.replace(
@@ -213,9 +227,7 @@ class ProgressiveEventAnalyzer:
     def _find_event_correlations(self, seed_event: Dict[str, Any]) -> Dict[str, Any]:
         """Find correlations for a specific event."""
         try:
-            seed_timestamp = seed_event.get("timestamp", datetime.now())
-            if isinstance(seed_timestamp, str):
-                seed_timestamp = datetime.fromisoformat(seed_timestamp.replace("Z", "+00:00"))
+            seed_timestamp = _event_time(seed_event)
 
             related_events = []
 
@@ -224,9 +236,7 @@ class ProgressiveEventAnalyzer:
                 if event == seed_event:
                     continue
 
-                event_timestamp = event.get("timestamp", datetime.now())
-                if isinstance(event_timestamp, str):
-                    event_timestamp = datetime.fromisoformat(event_timestamp.replace("Z", "+00:00"))
+                event_timestamp = _event_time(event)
 
                 time_diff = abs((event_timestamp - seed_timestamp).total_seconds())
                 if time_diff <= 600:  # Within 10 minutes
@@ -290,15 +300,11 @@ class ProgressiveEventAnalyzer:
 
             for i, critical_event in enumerate(critical_events):
                 # Look for events that follow this critical event
-                critical_time = critical_event.get("timestamp", datetime.now())
-                if isinstance(critical_time, str):
-                    critical_time = datetime.fromisoformat(critical_time.replace("Z", "+00:00"))
+                critical_time = _event_time(critical_event)
 
                 following_events = []
                 for event in self.timeline_sorted:
-                    event_time = event.get("timestamp", datetime.now())
-                    if isinstance(event_time, str):
-                        event_time = datetime.fromisoformat(event_time.replace("Z", "+00:00"))
+                    event_time = _event_time(event)
 
                     # Events within 30 minutes after critical event
                     if 0 < (event_time - critical_time).total_seconds() <= 1800:
@@ -434,9 +440,7 @@ class ProgressiveEventAnalyzer:
 
         # Time-based patterns
         if len(self.timeline_sorted) > 1:
-            time_span = self.timeline_sorted[-1].get(
-                "timestamp", datetime.now()
-            ) - self.timeline_sorted[0].get("timestamp", datetime.now())
+            time_span = _event_time(self.timeline_sorted[-1]) - _event_time(self.timeline_sorted[0])
             patterns["time_span"] = str(time_span)
             events_per_hour = len(self.classified_events) / max(
                 time_span.total_seconds() / 3600, 0.1
@@ -481,8 +485,8 @@ class ProgressiveEventAnalyzer:
         if "time_range" in filters:
             # Filter by time range (last N hours)
             hours = filters["time_range"]
-            cutoff = datetime.now() - timedelta(hours=hours)
-            filtered = [e for e in filtered if e.get("timestamp", datetime.now()) >= cutoff]
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+            filtered = [e for e in filtered if _event_time(e) >= cutoff]
 
         if "keywords" in filters:
             keywords = (
@@ -587,7 +591,7 @@ class ProgressiveEventAnalyzer:
             return {"message": "No events to analyze"}
 
         # Sort events by timestamp
-        sorted_events = sorted(events, key=lambda x: x.get("timestamp", datetime.now()))
+        sorted_events = sorted(events, key=_event_time)
 
         temporal_analysis = {
             "event_count": len(events),
@@ -598,27 +602,17 @@ class ProgressiveEventAnalyzer:
         }
 
         if len(sorted_events) > 1:
-            start_time = sorted_events[0].get("timestamp", datetime.now())
-            end_time = sorted_events[-1].get("timestamp", datetime.now())
-
-            if hasattr(start_time, "total_seconds") or hasattr(end_time, "total_seconds"):
-                try:
-                    time_span = end_time - start_time
-                    temporal_analysis["time_span"] = str(time_span)
-
-                    if time_span.total_seconds() > 0:
-                        rate = len(events) / (time_span.total_seconds() / 3600)
-                        temporal_analysis["event_rate"] = f"{rate:.1f} events/hour"
-                except (TypeError, ValueError, AttributeError):
-                    pass
+            time_span = _event_time(sorted_events[-1]) - _event_time(sorted_events[0])
+            temporal_analysis["time_span"] = str(time_span)
+            if time_span.total_seconds() > 0:
+                rate = len(events) / (time_span.total_seconds() / 3600)
+                temporal_analysis["event_rate"] = f"{rate:.1f} events/hour"
 
         # Analyze patterns by hour
         hour_counts = {}
         for event in events:
-            timestamp = event.get("timestamp", datetime.now())
-            if hasattr(timestamp, "hour"):
-                hour = timestamp.hour
-                hour_counts[hour] = hour_counts.get(hour, 0) + 1
+            hour = _event_time(event).hour
+            hour_counts[hour] = hour_counts.get(hour, 0) + 1
 
         if hour_counts:
             max_hour = max(hour_counts, key=hour_counts.get)
@@ -885,10 +879,7 @@ def extract_timestamp_from_string(event_str: str) -> datetime:
 
     if match:
         try:
-            timestamp_str = match.group(1)
-            if timestamp_str.endswith("Z"):
-                timestamp_str = timestamp_str[:-1] + "+00:00"
-            return datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+            return _as_utc(datetime.fromisoformat(match.group(1).replace("Z", "+00:00")))
         except ValueError:
             pass
 
@@ -899,12 +890,12 @@ def extract_timestamp_from_string(event_str: str) -> datetime:
     if match:
         try:
             timestamp_str = match.group(1) + "T" + match.group(2)
-            return datetime.fromisoformat(timestamp_str)
+            return _as_utc(datetime.fromisoformat(timestamp_str))
         except ValueError:
             pass
 
     # Fallback to current time
-    return datetime.now()
+    return datetime.now(timezone.utc)
 
 
 def estimate_string_event_tokens(event_str: str) -> int:
@@ -1006,7 +997,7 @@ def generate_string_events_summary(
 
     # Time range analysis
     if classified_events:
-        timestamps = [event["timestamp"] for event in classified_events]
+        timestamps = [_event_time(event) for event in classified_events]
         time_span = max(timestamps) - min(timestamps)
         event_rate = total_events / max(time_span.total_seconds() / 3600, 0.1)  # events per hour
     else:
@@ -1056,7 +1047,7 @@ def generate_string_events_insights(classified_events: List[Dict[str, Any]]) -> 
         )
 
     # Temporal insights
-    timestamps = [e["timestamp"] for e in classified_events]
+    timestamps = [_event_time(e) for e in classified_events]
     if len(timestamps) > 1:
         time_span = max(timestamps) - min(timestamps)
         if time_span.total_seconds() < 3600:  # Less than 1 hour
@@ -1184,12 +1175,12 @@ class MLPatternDetector:
             return []
 
         # Calculate event intervals
-        sorted_events = sorted(self.events, key=lambda x: x.get("timestamp", datetime.now()))
+        sorted_events = sorted(self.events, key=_event_time)
         intervals = []
 
         for i in range(1, len(sorted_events)):
-            prev_time = sorted_events[i - 1].get("timestamp", datetime.now())
-            curr_time = sorted_events[i].get("timestamp", datetime.now())
+            prev_time = _event_time(sorted_events[i - 1])
+            curr_time = _event_time(sorted_events[i])
             interval = (curr_time - prev_time).total_seconds()
             intervals.append(interval)
 
@@ -1227,7 +1218,7 @@ class MLPatternDetector:
         # Group events by hour
         hourly_counts = defaultdict(int)
         for event in self.events:
-            hour = event.get("timestamp", datetime.now()).hour
+            hour = _event_time(event).hour
             hourly_counts[hour] += 1
 
         # Calculate frequency statistics
@@ -1269,7 +1260,7 @@ class MLPatternDetector:
         time_features = {"hour_of_day": [], "day_of_week": [], "minute_of_hour": []}
 
         for event in self.events:
-            timestamp = event.get("timestamp", datetime.now())
+            timestamp = _event_time(event)
             time_features["hour_of_day"].append(timestamp.hour)
             time_features["day_of_week"].append(timestamp.weekday())
             time_features["minute_of_hour"].append(timestamp.minute)
@@ -1327,7 +1318,7 @@ class MLPatternDetector:
 
         try:
             # Sort events by time
-            sorted_events = sorted(self.events, key=lambda x: x.get("timestamp", datetime.now()))
+            sorted_events = sorted(self.events, key=_event_time)
 
             # Look for severity escalation patterns
             for i in range(len(sorted_events) - 1):
@@ -1345,10 +1336,7 @@ class MLPatternDetector:
 
                 # Check for escalation
                 if next_level > current_level:
-                    time_diff = (
-                        next_event.get("timestamp", datetime.now())
-                        - current_event.get("timestamp", datetime.now())
-                    ).total_seconds()
+                    time_diff = (_event_time(next_event) - _event_time(current_event)).total_seconds()
 
                     escalations.append(
                         {
@@ -1448,9 +1436,7 @@ class MLPatternDetector:
                                 "rarity_score": 1 - frequency,
                                 "pattern": pattern,
                                 "severity": event.get("severity", "UNKNOWN"),
-                                "timestamp": event.get("timestamp", datetime.now()).isoformat()
-                                if isinstance(event.get("timestamp"), datetime)
-                                else str(event.get("timestamp", "")),
+                                "timestamp": _event_time(event).isoformat(),
                             }
                         )
 
@@ -1469,19 +1455,11 @@ class MLPatternDetector:
         }
 
         try:
-            # Analyze trending patterns — use timezone-aware now() to match parsed timestamps
-            now = datetime.now()
+            now = datetime.now(timezone.utc)
             recent_events = []
             for e in self.events:
-                ts = e.get("timestamp", now)
                 try:
-                    # Handle both naive and aware datetimes
-                    if hasattr(ts, "tzinfo") and ts.tzinfo is not None:
-                        from datetime import timezone
-
-                        diff = (datetime.now(timezone.utc) - ts).total_seconds()
-                    else:
-                        diff = (now - ts).total_seconds()
+                    diff = (now - _event_time(e)).total_seconds()
                     if diff < 3600:
                         recent_events.append(e)
                 except (TypeError, ValueError):

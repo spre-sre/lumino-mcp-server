@@ -115,16 +115,16 @@ class TestAtexitHandler:
     """atexit registration must be idempotent and reversible."""
 
     def test_register_adds_atexit_handler(self, patched_atexit):
-        d = _make_discovery()
-        d._register_cleanup_handlers()
-        patched_atexit.register.assert_called_once_with(d.stop_port_forward)
-        assert d._atexit_registered is True
+        with _make_discovery() as d:
+            d._register_cleanup_handlers()
+            patched_atexit.register.assert_called_once_with(d.stop_port_forward)
+            assert d._atexit_registered is True
 
     def test_register_is_idempotent(self, patched_atexit):
-        d = _make_discovery()
-        d._register_cleanup_handlers()
-        d._register_cleanup_handlers()
-        assert patched_atexit.register.call_count == 1
+        with _make_discovery() as d:
+            d._register_cleanup_handlers()
+            d._register_cleanup_handlers()
+            assert patched_atexit.register.call_count == 1
 
     def test_stop_unregisters_atexit(self, patched_atexit):
         d = _make_discovery()
@@ -181,12 +181,12 @@ class TestSignalRegistration:
     """Signal handlers must be installed for both signals and restored on stop."""
 
     def test_registers_sigterm_and_sigint(self):
-        d = _make_discovery()
-        d._register_cleanup_handlers()
-        # Bound methods compare equal but are not identical objects, so use ==.
-        assert signal.getsignal(signal.SIGTERM) == d._signal_handler
-        assert signal.getsignal(signal.SIGINT) == d._signal_handler
-        assert d._signal_handlers_registered is True
+        with _make_discovery() as d:
+            d._register_cleanup_handlers()
+            # Bound methods compare equal but are not identical objects, so use ==.
+            assert signal.getsignal(signal.SIGTERM) == d._signal_handler
+            assert signal.getsignal(signal.SIGINT) == d._signal_handler
+            assert d._signal_handlers_registered is True
 
     def test_sigint_failure_rolls_back_sigterm(self):
         """Finding #2: if SIGINT registration fails, the SIGTERM handler must be
